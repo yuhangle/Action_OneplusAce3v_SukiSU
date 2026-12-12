@@ -68,11 +68,25 @@ jobs:
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libelf-dev libdw-dev libzstd-dev libssl-dev flex bison cpio dwarves bc ccache pkg-config
+        sudo apt-get install -y libelf-dev libdw-dev libzstd-dev libssl-dev flex bison cpio cmake bc ccache pkg-config
         sudo apt-get install -y git gnupg gperf build-essential zip curl zlib1g-dev gcc-multilib g++-multilib lib32ncurses-dev x11proto-dev libx11-dev lib32z1-dev libgl-dev unzip python3 python3-pip
 
         git config --global user.name "GitHub Action"
         git config --global user.email "action@github.com"
+
+    - name: Build pahole v1.28
+      run: |
+        set -euo pipefail
+        git clone --depth 1 --branch v1.28 --recurse-submodules --shallow-submodules \
+          https://git.kernel.org/pub/scm/devel/pahole/pahole.git "$RUNNER_TEMP/pahole-src"
+        cmake -S "$RUNNER_TEMP/pahole-src" -B "$RUNNER_TEMP/pahole-build" \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+          -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/pahole" -DLIBBPF_EMBEDDED=ON
+        cmake --build "$RUNNER_TEMP/pahole-build" --parallel "$(nproc)"
+        cmake --install "$RUNNER_TEMP/pahole-build"
+        "$RUNNER_TEMP/pahole/bin/pahole" --version
+        echo "PAHOLE=$RUNNER_TEMP/pahole/bin/pahole" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/pahole/bin" >> "$GITHUB_PATH"
 
     - name: Restore Ccache (Skipping Save)
       uses: actions/cache@v4
@@ -302,14 +316,14 @@ jobs:
         # ------------------------------
         echo "[*] 开始配置..."
 
-        make LLVM=1 ARCH=arm64 CC="ccache clang" HOSTCC="ccache clang" HOSTCXX="ccache clang++" O=out gki_defconfig
+        make LLVM=1 ARCH=arm64 PAHOLE="$PAHOLE" CC="ccache clang" HOSTCC="ccache clang" HOSTCXX="ccache clang++" O=out gki_defconfig
 
         # 设置编译机器信息
         KBUILD_BUILD_USER=build-user
         KBUILD_BUILD_HOST=build-host
 
         echo "[*] 正在编译 (启用 CCACHE 和 SWAP)..."
-        KBUILD_MODPOST_WARN=1 make O=out ARCH=arm64 LLVM=1 -j8 Image modules scripts_dtc -j$(nproc --all)
+        KBUILD_MODPOST_WARN=1 make O=out ARCH=arm64 LLVM=1 PAHOLE="$PAHOLE" -j8 Image modules scripts_dtc -j$(nproc --all)
 
         ccache -s
 
