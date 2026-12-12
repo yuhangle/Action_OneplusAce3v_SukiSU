@@ -32,7 +32,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     env:
       # CCACHE 配置 (4G 安全限制)
@@ -54,7 +54,7 @@ jobs:
         remove-codeql: 'true'
 
     - name: Checkout Workflow
-      uses: actions/checkout@v4
+      uses: actions/checkout@v6
 
     - name: Create and Enable 4G Swap
       run: |
@@ -68,8 +68,8 @@ jobs:
     - name: Install Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libelf-dev libdw-dev libssl-dev flex bison cpio dwarves bc ccache
-        sudo apt-get install -y git gnupg gperf build-essential zip curl zlib1g-dev gcc-multilib g++-multilib lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev libgl1-mesa-dev unzip python3 python3-pip
+        sudo apt-get install -y libelf-dev libdw-dev libzstd-dev libssl-dev flex bison cpio dwarves bc ccache pkg-config
+        sudo apt-get install -y git gnupg gperf build-essential zip curl zlib1g-dev gcc-multilib g++-multilib lib32ncurses-dev x11proto-dev libx11-dev lib32z1-dev libgl-dev unzip python3 python3-pip
 
         git config --global user.name "GitHub Action"
         git config --global user.email "action@github.com"
