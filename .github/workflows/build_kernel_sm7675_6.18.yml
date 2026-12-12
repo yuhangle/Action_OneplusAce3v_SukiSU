@@ -39,7 +39,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache_dir
       CCACHE_MAXSIZE: 4G
       CCACHE_NOHASHDIR: 'true'
-      CCACHE_HARDLINK: 'true'
+      CCACHE_NOHARDLINK: 'true'
       CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
 
     steps:
