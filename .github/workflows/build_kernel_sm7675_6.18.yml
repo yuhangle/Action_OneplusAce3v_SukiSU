@@ -313,7 +313,7 @@ jobs:
         KBUILD_BUILD_HOST=build-host
 
         echo "[*] 正在编译 (启用 CCACHE 和 SWAP)..."
-        KBUILD_MODPOST_WARN=1 make O=../kernel-out ARCH=arm64 LLVM=1 -j8 Image modules scripts_dtc -j$(nproc --all)
+        KBUILD_MODPOST_WARN=1 make O=out ARCH=arm64 LLVM=1 -j8 Image modules scripts_dtc -j$(nproc --all)
 
         ccache -s
 
