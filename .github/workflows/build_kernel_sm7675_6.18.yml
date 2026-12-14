@@ -21,6 +21,10 @@ on:
         description: '伪造的时间戳 (仅当启用伪造时间时生效)'
         required: false
         default: 'Sat Dec 1 00:00:00 UTC 2026'
+      ENABLE_SUSFS:
+        description: '启用 SUSFS'
+        type: boolean
+        default: false
       LLVM_CHOOSE:
         description: '选择用于构建的工具链(不懂就保持默认)'
         required: true
@@ -223,12 +227,14 @@ jobs:
         fi
 
     - name: Run Build Script
+      shell: bash
       env:
         KERNEL_NAME: ${{ inputs.KERNEL_NAME }}
         CUSTOM_NAME_ENABLED: ${{ inputs.CUSTOM_NAME_ENABLED }}
         USE_FAKE_TIME: ${{ inputs.USE_FAKE_TIME }}
         KBUILD_BUILD_TIMESTAMP: ${{ inputs.FAKE_TIME_VAL }}
         ENABLE_FC: ${{ inputs.ENABLE_FC }}
+        ENABLE_SUSFS: ${{ inputs.ENABLE_SUSFS }}
         # Kernel 配置参数
         CPU: 'sm7675'
         CPUD: 'pineapple'
@@ -260,10 +266,6 @@ jobs:
             export KBUILD_BUILD_TIMESTAMP
         fi
 
-        # 拉取补丁仓库
-        git clone https://github.com/yuhangle/Action_OneplusAce3v_SukiSU kernel_patch
-        export PATCH_PATH="$(pwd)/kernel_patch"
-
         # ------------------------------
         # 清理 & 修改 setlocalversion
         # ------------------------------
@@ -279,13 +281,13 @@ jobs:
         # 集成 BakaSU
         # ------------------------------
         cd kernel_platform
-        curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/refs/heads/main/kernel/setup.sh" | bash
+
+        curl -fLSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/refs/heads/main/kernel/setup.sh" | bash
 
         # 提取 KSU 版本号并导出到环境变量
-        cd KernelSU
-        KSU_VERSION=$(( $(git rev-list --count main) + 30700 ))
-        echo "KSU_VERSION=$KSU_VERSION" >> $GITHUB_ENV
-        cd ../..
+        KSU_REV_COUNT=$(git -C KernelSU rev-list --count HEAD)
+        echo "KSU_VERSION=$((KSU_REV_COUNT + 30700))" >> "$GITHUB_ENV"
+        cd ..
 
         # ------------------------------
         # 应用 SukiSU_patch
@@ -294,22 +296,40 @@ jobs:
 
         cd kernel_platform/common
 
-        # 打ksu补丁
-        curl -LSs "https://raw.githubusercontent.com/yuhangle/Action_OneplusAce3v_SukiSU/master/patch/ksu/sm7675_6.18_bakasu.patch" -o ksu_hooks.patch
-        patch -p1 < ksu_hooks.patch || true
-
-        cd ..
-
-        # ------------------------------
-        # 配置 defconfig
-        # ------------------------------
-        cd common
-        echo "CONFIG_KSU=y" >> arch/arm64/configs/gki_defconfig
-        echo "CONFIG_KSU_SUSFS=n" >> arch/arm64/configs/gki_defconfig
-        echo "CONFIG_KSU_MANUAL_HOOK=y" >> arch/arm64/configs/gki_defconfig
-        echo "CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK=n" >> arch/arm64/configs/gki_defconfig
-        echo "CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK=n" >> arch/arm64/configs/gki_defconfig
-
+        KSU_PATCH_DIR="$GITHUB_WORKSPACE/patch/ksu"
+        DEFCONFIG=arch/arm64/configs/gki_defconfig
+        scripts/config --file "$DEFCONFIG" --enable KSU --disable KSU_TRACEPOINT_HOOK
+        if [[ "$ENABLE_SUSFS" == "true" ]]; then
+            SUSFS_REF=e09f64b32b5e3cce57aa939e7c8c3b5583ed33dd
+            SUSFS_SOURCE="https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/$SUSFS_REF/.github/actions/susfs/susfs618/kernel_patches"
+            for source in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
+                curl -fLSs "$SUSFS_SOURCE/$source" -o "$source"
+            done
+            git apply "$KSU_PATCH_DIR/50_add_susfs_in_gki-android17-6.18.patch"
+            git apply "$KSU_PATCH_DIR/51_fix_susfs_core_for_android17-6.18.patch"
+            scripts/config --file "$DEFCONFIG" \
+                --disable KSU_MANUAL_HOOK \
+                --enable KSU_SUSFS \
+                --enable KSU_SUSFS_SUS_PATH \
+                --enable KSU_SUSFS_SUS_MOUNT \
+                --enable KSU_SUSFS_SUS_KSTAT \
+                --enable KSU_SUSFS_SPOOF_UNAME \
+                --enable KSU_SUSFS_ENABLE_LOG \
+                --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                --enable KSU_SUSFS_SUS_MAP \
+                --enable KSU_SUSFS_OPEN_REDIRECT \
+                --enable KSU_SUSFS_PRIORITY_UID_FILTER
+            KSU_HOOK=KSU_SUSFS
+        else
+            git apply "$KSU_PATCH_DIR/sm7675_6.18_bakasu.patch"
+            scripts/config --file "$DEFCONFIG" \
+                --disable KSU_SUSFS \
+                --enable KSU_MANUAL_HOOK \
+                --disable KSU_MANUAL_HOOK_AUTO_SETUID_HOOK \
+                --disable KSU_MANUAL_HOOK_AUTO_INITRC_HOOK
+            KSU_HOOK=KSU_MANUAL_HOOK
+        fi
 
         # ------------------------------
         # 开始编译
@@ -317,6 +337,10 @@ jobs:
         echo "[*] 开始配置..."
 
         make LLVM=1 ARCH=arm64 PAHOLE="$PAHOLE" CC="ccache clang" HOSTCC="ccache clang" HOSTCXX="ccache clang++" O=out gki_defconfig
+        if ! grep -qx "CONFIG_${KSU_HOOK}=y" out/.config; then
+            echo "Expected CONFIG_${KSU_HOOK}=y in the generated kernel config" >&2
+            exit 1
+        fi
 
         # 设置编译机器信息
         KBUILD_BUILD_USER=build-user
@@ -354,5 +378,5 @@ jobs:
     - name: Upload Artifact (Simple Naming & Auto Zip)
       uses: actions/upload-artifact@v4
       with:
-        name: Anykernel3-BakaSU-${{ env.KSU_VERSION }}-OneplusAce3v-6.18
+        name: Anykernel3-BakaSU-${{ env.KSU_VERSION }}-OneplusAce3v-6.18${{ inputs.ENABLE_SUSFS && '-SUSFS' || '' }}
         path: ${{ env.AK3_UPLOAD_PATH }}

@@ -1,0 +1,403 @@
+Subject: [PATCH] susfs: adapt core declarations and optional logging for 6.18
+
+Apply after copying SUSFS v2.4.0 core files from WildKernels snapshot
+e09f64b32b5e3cce57aa939e7c8c3b5583ed33dd. This patch carries only
+compatibility changes, not the SUSFS source itself.
+
+---
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -43,8 +43,10 @@
+ #define SUSFS_LOGI_RL(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_info_ratelimited("susfs:[%u][%d][%s] " fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
+ #define SUSFS_LOGE_RL(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_err_ratelimited("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
+ #else
+-#define SUSFS_LOGI(fmt, ...) 
+-#define SUSFS_LOGE(fmt, ...) 
++#define SUSFS_LOGI(fmt, ...)
++#define SUSFS_LOGE(fmt, ...)
++#define SUSFS_LOGI_RL(fmt, ...)
++#define SUSFS_LOGE_RL(fmt, ...)
+ #endif
+ 
+ /* selinux hide */
+@@ -55,6 +57,7 @@
+ 	struct hlist_node                       node;
+ };
+ 
++int susfs_add_sus_type(const char *secctx, u32 type_value);
+ int susfs_add_sus_type(const char *secctx, u32 type_value) {
+ 	struct st_susfs_sus_type_hlist *new_entry, *tmp_entry;
+ 	struct hlist_node *tmp_hlist_node;
+@@ -82,6 +85,7 @@
+ 	return err;
+ }
+ 
++bool susfs_is_sus_type_rcu(u32 type_value);
+ bool susfs_is_sus_type_rcu(u32 type_value) {
+ 	struct st_susfs_sus_type_hlist *entry = NULL;
+ 
+@@ -118,6 +122,7 @@
+ 	return h;
+ }
+ 
++int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);
+ int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed)
+ {
+ 	struct susfs_sus_av_rule *entry, *tmp_entry;
+@@ -159,6 +164,7 @@
+ 	return err;
+ }
+ 
++void susfs_spoof_avd_allowed_rcu(u32 s_type, u32 t_type, u32 c_type, u32 *avd_allowed);
+ void susfs_spoof_avd_allowed_rcu(u32 s_type, u32 t_type, u32 c_type, u32 *avd_allowed)
+ {
+ 	struct susfs_sus_av_rule *entry;
+@@ -183,7 +189,7 @@
+  * susfs_restore_creds() afterwards.
+  * Returns the original credentials on success, NULL on failure.
+  */
+-static struct cred *susfs_switch_to_ksu_domain(void) {
++static struct cred * __maybe_unused susfs_switch_to_ksu_domain(void) {
+ 	struct cred *orig_cred = NULL;
+ 	struct cred *cred = NULL;
+ 
+@@ -217,7 +223,7 @@
+  * Restores the original credentials that were saved by
+  * susfs_switch_to_ksu_domain().
+  */
+-static void susfs_restore_creds(struct cred *orig_cred) {
++static void __maybe_unused susfs_restore_creds(struct cred *orig_cred) {
+ 	if (!orig_cred)
+ 		return;
+ 
+@@ -231,6 +237,7 @@
+ static LIST_HEAD(LH_SUS_PATH_LOOP);
+ const struct qstr susfs_fake_qstr_name = QSTR_INIT("..5.u.S", 7); // used to re-test the dcache lookup, make sure you don't have file named like this!!
+ 
++void susfs_add_sus_path(void __user **user_info);
+ void susfs_add_sus_path(void __user **user_info) {
+ 	struct st_susfs_sus_path info = {0};
+ 	struct path path;
+@@ -264,7 +271,7 @@
+ 		}
+ 		set_bit(AS_FLAGS_SUS_PATH, &fi->inode.i_mapping->flags);
+ 		set_bit(AS_FLAGS_SUS_PATH, &inode->i_mapping->flags);
+-		SUSFS_LOGI("flagged AS_FLAGS_SUS_PATH on pathname: '%s', fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_mapping->flags: 0x%lx\n", 
++		SUSFS_LOGI("flagged AS_FLAGS_SUS_PATH on pathname: '%s', fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_mapping->flags: 0x%lx\n",
+ 					info.target_pathname, fi->nodeid, fi->inode.i_ino, fi->inode.i_mapping->flags);
+ 		info.err = 0;
+ 		goto out_path_put_path;
+@@ -283,6 +290,7 @@
+ 	SUSFS_LOGI("CMD_SUSFS_ADD_SUS_PATH -> ret: %d\n", info.err);
+ }
+ 
++void susfs_add_sus_path_loop(void __user **user_info);
+ void susfs_add_sus_path_loop(void __user **user_info) {
+ 	struct st_susfs_sus_path_list *new_list = NULL;
+ 	struct st_susfs_sus_path info = {0};
+@@ -361,6 +369,7 @@
+ 
+ bool susfs_is_uid_allowed_for_sus_path(uid_t uid);
+ 
++bool susfs_is_inode_sus_path(struct inode *inode);
+ __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode)
+ {
+ 	uid_t uid = current_uid().val % 100000;
+@@ -407,7 +416,7 @@
+ /* The uids of the apps that are denied to see the added sus paths.
+  * Other uids within the app uid range (10000 - 19999) are still able
+  * to see all added sus paths.
+- * Effective only on process with uid >= 10000 
++ * Effective only on process with uid >= 10000
+  */
+ struct susfs_sus_path_uid_filter_bitmap {
+ 	struct rcu_head                 rcu;
+@@ -603,6 +612,7 @@
+ 	return 0;
+ }
+ 
++void susfs_set_sus_path_uid_filter(void __user **user_info);
+ void susfs_set_sus_path_uid_filter(void __user **user_info) {
+ 	struct st_susfs_sus_path_uid_filter *info = NULL;
+ 	struct susfs_sus_path_uid_filter_bitmap *new_bitmap = NULL;
+@@ -790,6 +800,7 @@
+  * because the resolving of the uids requires the KernelSU selinux domain,
+  * which must not be applied to the calling process.
+  */
++void susfs_parse_sus_path_app_strings(void);
+ void susfs_parse_sus_path_app_strings(void) {
+ 	/* do not spawn a new thread if there is already one running */
+ 	if (atomic_cmpxchg(&susfs_sus_path_app_strings_running, 0, 1))
+@@ -805,6 +816,7 @@
+  * Lockless lookup for the sus_path hiding path.
+  * Returns true if the uid is denied to see the added sus paths by the sus path uid filter.
+  */
++bool susfs_is_uid_allowed_for_sus_path(uid_t uid);
+ bool susfs_is_uid_allowed_for_sus_path(uid_t uid) {
+ 	struct susfs_sus_path_uid_filter_bitmap *bitmap;
+ 
+@@ -835,6 +847,7 @@
+ //   otherwise user needs to turn it on in post-fs-data stage and turn it off in boot-completed stage
+ DEFINE_STATIC_KEY_FALSE(susfs_is_hide_sus_mnts_for_non_su_procs_enabled);
+ 
++void susfs_set_hide_sus_mnts_for_non_su_procs(void __user **user_info);
+ void susfs_set_hide_sus_mnts_for_non_su_procs(void __user **user_info) {
+ 	struct st_susfs_hide_sus_mnts_for_non_su_procs info = {0};
+ 
+@@ -842,7 +855,7 @@
+ 		info.err = -EFAULT;
+ 		goto out_copy_to_user;
+ 	}
+-	
++
+ 	if (info.enabled) {
+ 		static_branch_enable(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled);
+ 	} else {
+@@ -939,6 +952,7 @@
+ 	return err;
+ }
+ 
++void susfs_add_sus_kstat(void __user **user_info);
+ void susfs_add_sus_kstat(void __user **user_info) {
+ 	struct st_susfs_sus_kstat info = {0};
+ 	struct st_susfs_sus_kstat_hlist *new_entry, *tmp_entry;
+@@ -1053,6 +1067,7 @@
+ 	}
+ }
+ 
++void susfs_update_sus_kstat(void __user **user_info);
+ void susfs_update_sus_kstat(void __user **user_info) {
+ 	struct st_susfs_sus_kstat info = {0};
+ 	struct st_susfs_sus_kstat_hlist *new_entry, *tmp_entry;
+@@ -1107,6 +1122,7 @@
+ 	SUSFS_LOGI("CMD_SUSFS_UPDATE_SUS_KSTAT -> ret: %d\n", info.err);
+ }
+ 
++bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
+ __attribute__((hot)) bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse) {
+ 	struct fuse_inode *fi = NULL;
+ 
+@@ -1133,6 +1149,7 @@
+ 	return false;
+ }
+ 
++void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);
+ void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask)
+ {
+ 	struct st_susfs_sus_kstat_hlist *entry = NULL;
+@@ -1198,6 +1215,7 @@
+ 	rcu_read_unlock();
+ }
+ 
++void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);
+ void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino) {
+ 	struct st_susfs_sus_kstat_hlist *entry = NULL;
+ 	struct fuse_inode *fi = NULL;
+@@ -1216,7 +1234,7 @@
+ 		is_fuse = true;
+ 		goto out_spoof_kstat;
+ 	}
+-	
++
+ 	if (!inode->i_mapping) {
+ 		SUSFS_LOGE("inode->i_mapping is NULL\n");
+ 		return;
+@@ -1241,6 +1259,7 @@
+ 	rcu_read_unlock();
+ }
+ 
++int susfs_sus_kstat_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf, bool *is_fuse);
+ int susfs_sus_kstat_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf, bool *is_fuse) {
+ 	struct st_susfs_sus_kstat_hlist *entry = NULL;
+ 	struct inode *target_inode = inode;
+@@ -1262,6 +1281,7 @@
+ 	return -EINVAL;
+ }
+ 
++void susfs_sus_kstat_spoof_inotify_fdinfo(unsigned long *out_target_ino, dev_t *out_target_dev);
+ void susfs_sus_kstat_spoof_inotify_fdinfo(unsigned long *out_target_ino, dev_t *out_target_dev) {
+ 	struct st_susfs_sus_kstat_hlist *entry = NULL;
+ 
+@@ -1279,6 +1299,7 @@
+ 	rcu_read_unlock();
+ }
+ 
++void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned long *out_target_ino, dev_t target_dev);
+ void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id, unsigned long *out_target_ino, dev_t target_dev) {
+ 	struct st_susfs_sus_kstat_hlist *entry = NULL;
+ 
+@@ -1303,6 +1324,7 @@
+ DEFINE_STATIC_KEY_FALSE(susfs_is_uname_spoof_buffer_set);
+ static DEFINE_SEQLOCK(susfs_uname_seqlock);
+ 
++void susfs_set_uname(void __user **user_info);
+ void susfs_set_uname(void __user **user_info) {
+ 	struct st_susfs_uname info = {0};
+ 
+@@ -1343,6 +1365,7 @@
+ 	SUSFS_LOGI("CMD_SUSFS_SET_UNAME -> ret: %d\n", info.err);
+ }
+ 
++void susfs_spoof_uname(struct new_utsname* tmp);
+ void susfs_spoof_uname(struct new_utsname* tmp) {
+ 	unsigned seq;
+ 
+@@ -1356,6 +1379,7 @@
+ 
+ /* enable_log */
+ #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
++void susfs_enable_log(void __user **user_info);
+ void susfs_enable_log(void __user **user_info) {
+ 	struct st_susfs_log info = {0};
+ 
+@@ -1387,6 +1411,7 @@
+ DEFINE_STATIC_KEY_FALSE(susfs_is_fake_cmdline_or_bootconfig_buffer_set);
+ static DEFINE_SEQLOCK(susfs_fake_cmdline_or_bootconfig_seqlock);
+ 
++void susfs_set_cmdline_or_bootconfig(void __user **user_info);
+ void susfs_set_cmdline_or_bootconfig(void __user **user_info) {
+ 	struct st_susfs_spoof_cmdline_or_bootconfig *info = (struct st_susfs_spoof_cmdline_or_bootconfig *)kzalloc(sizeof(struct st_susfs_spoof_cmdline_or_bootconfig), GFP_KERNEL);
+ 	int err = 0;
+@@ -1440,6 +1465,7 @@
+ 	}
+ }
+ 
++void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m);
+ void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m) {
+ 	unsigned seq;
+ 	char *buf = (char *)kmalloc(SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE, GFP_KERNEL);
+@@ -1462,6 +1488,7 @@
+ static DEFINE_HASHTABLE(OPEN_REDIRECT_HLIST, 14);
+ DEFINE_SRCU(susfs_srcu_open_redirect);
+ 
++void susfs_add_open_redirect(void __user **user_info);
+ void susfs_add_open_redirect(void __user **user_info) {
+ 	struct st_susfs_open_redirect info = {0};
+ 	struct st_susfs_open_redirect_hlist *new_entry_target, *new_entry_redirected, *tmp_entry_target, *tmp_entry_redirected;
+@@ -1622,6 +1649,7 @@
+ 	SUSFS_LOGI("CMD_SUSFS_ADD_OPEN_REDIRECT -> ret: %d\n", info.err);
+ }
+ 
++struct filename *susfs_open_redirect_spoof_do_sys_openat(struct inode *inode);
+ struct filename *susfs_open_redirect_spoof_do_sys_openat(struct inode *inode) {
+ 	struct st_susfs_open_redirect_hlist *entry = NULL;
+ 	struct filename *new_filename = NULL;
+@@ -1667,6 +1695,7 @@
+ 	return new_filename;
+ }
+ 
++int susfs_open_redirect_spoof_vfs_readlink(struct inode *inode, char __user *buffer, int buflen);
+ int susfs_open_redirect_spoof_vfs_readlink(struct inode *inode, char __user *buffer, int buflen) {
+ 	struct st_susfs_open_redirect_hlist *entry = NULL;
+ 	int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
+@@ -1695,6 +1724,7 @@
+ 	return -ENOENT;
+ }
+ 
++int susfs_open_redirect_spoof_do_proc_readlink(struct inode *inode, char *tmp_buf, int buflen);
+ int susfs_open_redirect_spoof_do_proc_readlink(struct inode *inode, char *tmp_buf, int buflen) {
+ 	struct st_susfs_open_redirect_hlist *entry = NULL;
+ 	int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
+@@ -1720,6 +1750,7 @@
+ }
+ 
+ /* callers must hold and release the "susfs_srcu_open_redirect" lock themselves. */
++int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name);
+ int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name) {
+ 	struct st_susfs_open_redirect_hlist *entry = NULL;
+ 
+@@ -1746,6 +1777,7 @@
+ 
+ /* sus_map */
+ #ifdef CONFIG_KSU_SUSFS_SUS_MAP
++void susfs_add_sus_map(void __user **user_info);
+ void susfs_add_sus_map(void __user **user_info) {
+ 	struct st_susfs_sus_map info = {0};
+ 	struct path path;
+@@ -1984,6 +2016,7 @@
+ 	return 0;
+ }
+ 
++void susfs_set_priority_uid_filter(void __user **user_info);
+ void susfs_set_priority_uid_filter(void __user **user_info) {
+ 	struct st_susfs_priority_uid_filter *info = NULL;
+ 	struct susfs_priority_uid_filter_bitmap *new_bitmap = NULL;
+@@ -2171,6 +2204,7 @@
+  * because the resolving of the uids requires the KernelSU selinux domain,
+  * which must not be applied to the calling process.
+  */
++void susfs_parse_priority_app_strings(void);
+ void susfs_parse_priority_app_strings(void) {
+ 	/* do not spawn a new thread if there is already one running */
+ 	if (atomic_cmpxchg(&susfs_priority_app_strings_running, 0, 1))
+@@ -2186,6 +2220,7 @@
+  * Lockless lookup for the getpriority/setpriority syscall path.
+  * Returns true if the uid is hidden by the priority uid filter.
+  */
++bool susfs_is_priority_uid_filtered(uid_t uid);
+ bool susfs_is_priority_uid_filtered(uid_t uid) {
+ 	struct susfs_priority_uid_filter_bitmap *bitmap;
+ 
+@@ -2211,6 +2246,7 @@
+ /* susfs avc log spoofing */
+ DEFINE_STATIC_KEY_FALSE(susfs_is_avc_log_spoofing_enabled);
+ 
++void susfs_set_avc_log_spoofing(void __user **user_info);
+ void susfs_set_avc_log_spoofing(void __user **user_info) {
+ 	struct st_susfs_avc_log_spoofing info = {0};
+ 
+@@ -2248,6 +2284,7 @@
+ 	return 0;
+ }
+ 
++void susfs_get_enabled_features(void __user **user_info);
+ void susfs_get_enabled_features(void __user **user_info) {
+ 	struct st_susfs_enabled_features *info = (struct st_susfs_enabled_features *)kzalloc(sizeof(struct st_susfs_enabled_features), GFP_KERNEL);
+ 	char *buf_ptr = NULL;
+@@ -2332,6 +2369,7 @@
+ }
+ 
+ /* show_variant */
++void susfs_show_variant(void __user **user_info);
+ void susfs_show_variant(void __user **user_info) {
+ 	struct st_susfs_variant info = {0};
+ 
+@@ -2350,6 +2388,7 @@
+ }
+ 
+ /* show version */
++void susfs_show_version(void __user **user_info);
+ void susfs_show_version(void __user **user_info) {
+ 	struct st_susfs_version info = {0};
+ 
+@@ -2528,6 +2567,7 @@
+ 	return 0;
+ }
+ 
++void susfs_start_sdcard_monitor_fn(void);
+ void susfs_start_sdcard_monitor_fn(void) {
+ 	if (IS_ERR(kthread_run(susfs_sdcard_monitor_fn, NULL, "susfs_sdcard_monitor"))) {
+ 		SUSFS_LOGE("failed to create thread susfs_sdcard_monitor\n");
+@@ -2549,6 +2589,7 @@
+ }
+ 
+ /* susfs_init */
++void susfs_init(void);
+ void susfs_init(void) {\
+ 	SUSFS_LOGI("Initializing susfs_extra_works\n");
+ 	INIT_WORK(&susfs_extra_works, susfs_run_extra_works);
+@@ -2557,4 +2598,3 @@
+ 
+ /* No module exit is needed becuase it should never be a loadable kernel module */
+ //void __init susfs_exit(void)
+-
+--- a/include/linux/susfs_def.h
++++ b/include/linux/susfs_def.h
+@@ -83,7 +83,6 @@
+ 
+ #define ND_STATE_LOOKUP_LAST 32
+ #define ND_STATE_OPEN_LAST 64
+-#define ND_FLAGS_LOOKUP_LAST 0x2000000
+ 
+ #define STATX_SUS_KSTAT 0x10000000U
+ #define STATX_SUS_KSTAT_FUSE 0x20000000U
